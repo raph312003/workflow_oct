@@ -1,4 +1,5 @@
-from sklearn.metrics import f1_score, accuracy_score
+from sklearn.metrics import f1_score, accuracy_score, confusion_matrix
+import wandb
 
 def train_one_epoch(
     train_dataloader,
@@ -9,6 +10,8 @@ def train_one_epoch(
 ):
 
     model.train()
+    model.udmil.eval()
+    model.rnn.train()
 
     total_loss = 0.0
 
@@ -57,6 +60,8 @@ def val_one_epoch(
 ):
 
     model.eval()
+    model.udmil.eval()
+    model.rnn.eval()
 
     total_loss = 0.0
 
@@ -97,6 +102,16 @@ def val_one_epoch(
                 dim=1
             )
 
+            probs = torch.softmax(logits, dim=1)
+
+            print("Predictions:", predictions.tolist())
+            print("Labels:", bag_labels.tolist())
+
+            print(
+                "Mean probability class 1:",
+                probs[:, 1].mean().item()
+            )
+
             all_predictions.extend(
                 predictions.cpu().tolist()
             )
@@ -108,6 +123,7 @@ def val_one_epoch(
     f1 = f1_score(
         all_labels,
         all_predictions,
+        average="macro",
         zero_division=0
     )
 
@@ -116,9 +132,14 @@ def val_one_epoch(
         all_predictions
     )
 
+    cm = confusion_matrix(
+        all_labels,
+        all_predictions
+    )
+
     val_loss = total_loss / len(val_dataloader)
 
-    return val_loss, f1, accuracy
+    return val_loss, f1, accuracy, cm
 
 
 
@@ -137,8 +158,9 @@ def RNN_trainer_all(
     epochs,
     early_stopping,
     model,
-    learning_rate=1e-4,
-    checkpoint_dir="model_weights",
+    learning_rate,
+    checkpoint_dir,
+    run
 ):
 
     os.makedirs(checkpoint_dir, exist_ok=True)
@@ -152,15 +174,34 @@ def RNN_trainer_all(
     # 1. Initialize CNN + RNN
     # --------------------------------
 
+    for param in model.udmil.parameters():
+        param.requires_grad = False
+
+    for param in model.rnn.parameters():
+        param.requires_grad = True
+
     optimizer = torch.optim.Adam(
-        model.parameters(),
+            filter(
+            lambda p: p.requires_grad,
+            model.parameters()
+        ),
         lr=learning_rate
     )
 
+    for name, param in model.named_parameters():
+        print(
+            name,
+            param.requires_grad
+        )
+
     criterion = nn.CrossEntropyLoss()
 
-    best_f1 = float("-inf")
+    best_loss= float("+inf")
+    best_f1= float("-inf")
     patience_counter = 0
+
+    list_train_loss = []
+    list_val_loss = []
 
     # --------------------------------
     # 2. Training loop
@@ -181,6 +222,8 @@ def RNN_trainer_all(
             criterion=criterion,
         )
 
+        list_train_loss.append(train_loss)
+
         # --------------------------------
         # 3. Validation
         # --------------------------------
@@ -190,11 +233,13 @@ def RNN_trainer_all(
             desc=f" Val {epoch + 1}/{epochs}"
         )
 
-        val_loss, val_f1, val_accuracy = val_one_epoch(
+        val_loss, val_f1, val_accuracy, cm = val_one_epoch(
             val_dataloader=val_bar,
             model=model,
             device=device,
         )
+
+        list_val_loss.append(val_loss)
 
         print(
             f"| Epoch {epoch + 1}/{epochs} "
@@ -204,13 +249,26 @@ def RNN_trainer_all(
             f"| Val Acc: {val_accuracy:.4f}"
         )
 
+        wandb.log({
+            "Epoch" : epoch + 1,
+            "Train loss" : train_loss,
+            "Val loss": val_loss,
+            "Val F1": val_f1,
+            "Val Acc": val_accuracy
+        })
+
         # --------------------------------
         # 4. Best checkpoint
         # --------------------------------
 
         if val_f1 > best_f1:
-
+        
             best_f1 = val_f1
+                    
+
+        if val_loss < best_loss:
+
+            best_loss = val_loss
             patience_counter = 0
 
             torch.save(
@@ -246,12 +304,23 @@ def RNN_trainer_all(
         )
     )
 
+    # Création d'un artifact W&B
+    artifact = wandb.Artifact(
+        name="rnn-best-model",
+        type="model"
+    )
+
+    artifact.add_file("models/rnn/RNN_best.pth")
+
+    # Envoi vers W&B
+    run.log_artifact(artifact)
+
     best_weights = model
     best_f1_scores = best_f1
 
     print(
-        f"Best F1 : {best_f1:.4f}"
+        f"Best F1 : {best_loss:.4f}"
     )
 
-    return best_weights, best_f1_scores
+    return best_weights, best_f1_scores, list_train_loss, list_val_loss
 

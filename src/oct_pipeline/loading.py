@@ -7,6 +7,7 @@ from pydicom.errors import InvalidDicomError
 import numpy as np
 import matplotlib.pyplot as plt
 import os
+import httpx
 
 
 def read_dicom_webdav(client, path, **kwargs):
@@ -79,13 +80,19 @@ def walk_sr(item, path=""):
     return out
 
 def intranet_connect(username, password, url):
-    USERNAME = username
-    PASSWORD = password
 
     client = Client(
         url,
-        auth=(USERNAME, PASSWORD)
+        auth=(username, password),
+        timeout=httpx.Timeout(
+            connect=30.0,
+            read=120.0,
+            write=30.0,
+            pool=30.0
+        ),
+        retry=True
     )
+
     return client
 
 def autoscale(a, lo_p=1.0, hi_p=99.5):

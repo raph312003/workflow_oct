@@ -10,7 +10,33 @@ from torch.utils.data import Dataset, Subset
 import pydicom
 from torchvision import transforms
 
-from src.oct_pipeline.loading import load_opt, read_dicom_webdav, to_float, pixel_spacing, autoscale
+from src.oct_pipeline.loading import load_opt, to_float, pixel_spacing, autoscale
+
+from pathlib import Path
+import hashlib
+
+
+CACHE_DIR = Path("datasets/cache_dicom")
+CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+def read_dicom_webdav(client, path, **kwargs):
+
+    # Générer un identifiant local pour chaque DICOM
+    filename = hashlib.sha256(path.encode("utf-8")).hexdigest()
+    local_path = CACHE_DIR / filename
+
+    # Si le fichier existe déjà, lecture locale
+    if local_path.exists():
+        return pydicom.dcmread(local_path, **kwargs)
+
+    # Sinon, téléchargement depuis WebDAV
+    with client.open(path, "rb") as fichier:
+        content = fichier.read()
+
+    # Sauvegarde locale
+    local_path.write_bytes(content)
+
+    return pydicom.dcmread(BytesIO(content), **kwargs)
 
 class OCTDataset(Dataset):
 
@@ -34,11 +60,11 @@ class OCTDataset(Dataset):
         ds = read_dicom_webdav(self.client, path)
         arr = ds.pixel_array
 
-        mid_slice = arr.shape[0]//2
-        s_min = mid_slice-5
-        s_max = mid_slice+5
+        # mid_slice = arr.shape[0]//2
+        # s_min = mid_slice-5
+        # s_max = mid_slice+5
 
-        arr = arr[s_min:s_max,...]
+        # arr = arr[s_min:s_max,...]
         # print("arr_shape", arr.shape)
 
         # pixel spacing
@@ -71,12 +97,14 @@ class OCTDataset(Dataset):
             scan = np.ascontiguousarray(scan, dtype=np.uint8)
 
             image = Image.fromarray(scan, mode="L")
-            # image = image.convert("RGB")
+            image = image.convert("RGB")
 
             image = image.resize(self.size, Image.Resampling.BILINEAR)
 
             if self.transform is not None:
-                image = self.transform(image)
+                augmented = self.transform(image=np.array(image))
+                image = augmented["image"]
+
             else:
                 image = transforms.ToTensor()(image)
 

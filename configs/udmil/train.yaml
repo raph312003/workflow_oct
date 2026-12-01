@@ -1,9 +1,24 @@
-dataset : scripts/retfound_classification/dataset.csv
+dataset : scripts/labels/dataset.csv
 username : 6fef28b0-6242-1041-9be8-290d06645fc2
 password : Ecorans3105@
 url : https://www.intranet.disp-lab.fr/remote.php/dav/files/6fef28b0-6242-1041-9be8-290d06645fc2/
-batch_size : 2
-size : [256, 162] # tuple [256, 162]
+batch_size : 4
+plot_dir : plot_dir
+project_wandb : udmil
+
+resnet :
+  enabled : False
+  output_backbone_feature : 2048
+  size : [256, 162]
+  name : CNN-Resnet50
+
+retfound :
+  enabled: True
+  output_backbone_feature : 1024 # CLS
+  size : [256, 160]
+  path_retfound : models/retfound/RETFound_oct_weights.pth
+  name : ViT-Retfound
+  in_chans : 3
 
 model_udmil :
   epochs : 30
@@ -12,6 +27,8 @@ model_udmil :
   checkpoint_dir : models/udmil/
   feature_dim : 516
   tau: 0.5
+  plot_dir : plot_dir_udmil
+  
 
 model_rnn :
   epochs : 30
@@ -24,3 +41,8 @@ model_rnn :
   fc_hidden_dim : 128
   num_classes : 2
   dropout : 0.5
+  plot_dir : plot_dir_rnn
+  name : RNN-LSTM
+
+data_augmentation :
+  enabled : False

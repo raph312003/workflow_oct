@@ -10,27 +10,27 @@ def RESnet50(**kwargs):
     model = models.resnet50(weights=weights)
 
     # Récupérer la première convolution
-    old_conv = model.conv1
+    # old_conv = model.conv1
 
     # Créer une convolution à un seul canal
-    new_conv = nn.Conv2d(
-        in_channels=1,
-        out_channels=old_conv.out_channels,
-        kernel_size=old_conv.kernel_size,
-        stride=old_conv.stride,
-        padding=old_conv.padding,
-        bias=False
-    )
+    # new_conv = nn.Conv2d(
+    #     in_channels=1,
+    #     out_channels=old_conv.out_channels,
+    #     kernel_size=old_conv.kernel_size,
+    #     stride=old_conv.stride,
+    #     padding=old_conv.padding,
+    #     bias=False
+    # )
 
     # Initialiser avec les poids pré-entraînés
-    with torch.no_grad():
-        new_conv.weight.copy_(
-            old_conv.weight.mean(dim=1, keepdim=True)
-        )
+    # with torch.no_grad():
+    #     new_conv.weight.copy_(
+    #         old_conv.weight.mean(dim=1, keepdim=True)
+    #     )
 
-    model.conv1 = new_conv
+    # model.conv1 = new_conv
 
-    # Supprimer le classifieur ImageNet
+    # Supprimer la tête de classification  ImageNet
     model.fc = nn.Identity()
 
     return model
@@ -38,17 +38,23 @@ def RESnet50(**kwargs):
 
 class InstanceClassifier(nn.Module):
 
-    def __init__(self, backbone, feature_dim=516):
+    def __init__(self, backbone, output_backbone_feature=2048, feature_dim=516):
         super().__init__()
 
         self.backbone = backbone
 
         # Réduire la dim de sortie
-        self.projection = nn.Linear(2048, feature_dim)
+        self.projection = nn.Sequential(
+            nn.Linear(output_backbone_feature, feature_dim),
+            nn.GELU(),
+            nn.Dropout(0.2)
+        )
+        
         self.classifier = nn.Linear(
             feature_dim,
             1
         )
+        # return probability
 
     def forward_features(self, images):
 
@@ -168,6 +174,7 @@ class RNN_classifier(nn.Module):
             sorted_indices = torch.argsort(volume_indices)
 
             volume_features = volume_features[sorted_indices]
+            # print("volume_features.shape", volume_features.shape)
 
             sequences.append(volume_features)
 
@@ -179,13 +186,19 @@ class RNN_classifier(nn.Module):
             [len(seq) for seq in sequences],
             dtype=torch.long
         )
+        # Savoir la véritable longueur de chaque séquence
 
         padded_sequences = pad_sequence(
             sequences,
             batch_first=True,
         )
-
+        # Faire en sorte que tous les séquences (volumes) aient la même longueur
         # Shape: [num_bags, max_scans, feature_dim]
+
+        # print("sequences.shape:", sequences)
+        # print("lengths:", lengths)
+        # print("lengths min:", lengths.min())
+        # print("lengths max:", lengths.max())
 
         packed_sequences = pack_padded_sequence(
             padded_sequences,
@@ -201,11 +214,14 @@ class RNN_classifier(nn.Module):
         _, (hidden, cell) = self.lstm(
             packed_sequences
         )
+        # hidden -> représentation de l'information mémorisé
+        # ct -> mémoire interne qui permet de mémoriser les infos
 
         # Last hidden state
         # Shape: [num_bags, hidden_dim]
-
+        # Récupérer le dernier état caché B1->B2->B3->B4->B5 B5
         bag_features = hidden[-1]
+        # bag_features shape volume
 
         bag_features = self.dropout_lstm(bag_features)
 
@@ -257,6 +273,7 @@ class OCT_RNN_Model(nn.Module):
 
         # CNN feature extraction
         # [N, 3, 224, 224] -> [N, feature_dim]
+        # with torch.no_grad():
         _, instance_features = self.udmil(
             images,
             return_features=True
@@ -274,5 +291,22 @@ class OCT_RNN_Model(nn.Module):
 
 
 
+class GradCAMWrapper(nn.Module):
 
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+        self.bag_ids = None
+        self.scan_indices = None
+        self.num_bags = None
+
+    def forward(self, images):
+
+        return self.model(
+            images=images,
+            bag_ids=self.bag_ids,
+            scan_indices=self.scan_indices,
+            num_bags=self.num_bags
+        )
 

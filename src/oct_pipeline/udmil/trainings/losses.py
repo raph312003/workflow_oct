@@ -18,6 +18,10 @@ def udmil_loss(
     instance_labels = instance_labels.float().reshape(-1)
     reliability = reliability.float().reshape(-1)
 
+    # print("logits", logits)
+    # print("instance_labels", instance_labels)
+    # print("reliability", reliability)
+
     # BCE individuelle de chaque B-scan
     bce = F.binary_cross_entropy_with_logits(
         logits,
@@ -25,10 +29,16 @@ def udmil_loss(
         reduction="none",
     )
 
-    # BCE pondérée par la fiabilité
+    # BCE pondérée par la fiabilité batchsize
+    # classification_loss = (
+    #     (reliability * bce).sum()
+    #     / total_instances
+    # )
+
+    # Diviser par le nombre d'instance fiable 
     classification_loss = (
         (reliability * bce).sum()
-        / total_instances
+        / reliability.sum().clamp_min(1.0)
     )
 
     # Regularisation L2 du classifieur
@@ -37,11 +47,25 @@ def udmil_loss(
         for param in classifier_weights
     )
 
+    # l2_norm = sum(
+    #     param.pow(2).sum()
+    #     for param in classifier_weights
+    # )
+
+    # print("Norme L2 au carré :", l2_norm.item())
+    # print("Norme L2 :", l2_norm.sqrt().item())
+
     # Loss finale
     total_loss = (
         classification_loss
         + l2_regularization
     )
+
+    # print(
+    #     f"Classification: {classification_loss.item():.6f} | "
+    #     f"L2: {l2_regularization.item():.6f} | "
+    #     f"Total: {total_loss.item():.6f}"
+    # )
 
     return {
         "loss": total_loss,

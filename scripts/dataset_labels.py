@@ -33,7 +33,7 @@ def setup_argparse() -> argparse.Namespace:
 
     parser.add_argument(
         "--output_dir",
-        default="scripts/retfound_classification",
+        default="scripts/labels",
         help="Path to OCT HRA",
         type=str
     )

@@ -43,4 +43,77 @@ def RETFound_mae(**kwargs):
     model = VisionTransformer(
         patch_size=16, embed_dim=1024, depth=24, num_heads=16, mlp_ratio=4, qkv_bias=True,
         norm_layer=partial(nn.LayerNorm, eps=1e-6), **kwargs)
+    
+    # Supprimer tête de classification
+    model.head = nn.Identity()
     return model
+
+
+def interpolate_pos_embed(state_dict, backbone):
+
+
+    pos_embed = state_dict["pos_embed"]
+    # # [1, 197, 1024]
+
+    # Séparer le token CLS et les patches
+    cls_token = pos_embed[:, :1, :]
+    patch_tokens = pos_embed[:, 1:, :]
+
+    embed_dim = patch_tokens.shape[-1]
+
+    # Grille originale : 14 x 14
+    patch_tokens = patch_tokens.reshape(
+        1, 14, 14, embed_dim
+    ).permute(0, 3, 1, 2)
+
+    # [1, 196, 1024]
+    #     |
+    #     | reshape
+    #     v
+    # [1, 14, 14, 1024]
+    #     |
+    #     | permute
+    #     v
+    # [1, 1024, 14, 14]
+
+    # Dimensions de la nouvelle grille
+    # backbone.patch_embed.img_size
+    # # (256, 160)
+
+    # backbone.patch_embed.patch_size
+    # # (16, 16)
+
+    new_h = backbone.patch_embed.img_size[0] // backbone.patch_embed.patch_size[0]
+    new_w = backbone.patch_embed.img_size[1] // backbone.patch_embed.patch_size[1]
+
+    # new_h = 256 // 16  # 16
+    # new_w = 160 // 16  # 10
+
+    patch_tokens = torch.nn.functional.interpolate(
+        patch_tokens,
+        size=(new_h, new_w),
+        mode="bicubic",
+        align_corners=False
+    )
+
+    # Avant
+    # [1, 1024, 14, 14]
+
+    # # Après
+    # [1, 1024, 16, 10]
+
+    patch_tokens = patch_tokens.permute(0, 2, 3, 1)
+    # [1, 16, 10, 1024]
+    patch_tokens = patch_tokens.reshape(
+        1, new_h * new_w, embed_dim
+    )
+    # [1, 160, 1024]
+
+    state_dict["pos_embed"] = torch.cat(
+        [cls_token, patch_tokens],
+        dim=1
+    )
+
+     # [1, 161, 1024]
+
+    return state_dict

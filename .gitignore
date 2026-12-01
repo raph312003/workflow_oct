@@ -10,3 +10,6 @@
 *.pyc
 *.pth
 *.ipynb
+cache_dicom/
+wandb/
+.DS_Store
