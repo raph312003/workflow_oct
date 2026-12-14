@@ -10,6 +10,13 @@
 *.pyc
 *.pth
 *.ipynb
+*.tif
+*.7z
+*.xlsx
+*.npy
+*.out
 cache_dicom/
 wandb/
 .DS_Store
+AMD_DME_3D_Dataset/
+OLIVES/

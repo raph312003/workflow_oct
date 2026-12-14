@@ -1,15 +1,8 @@
-
-
 import os
 import copy
 
-
 import torch.nn.functional as F
 import torch
-
-from torchvision import datasets, transforms
-from timm.data import create_transform
-from timm.data.constants import IMAGENET_DEFAULT_MEAN, IMAGENET_DEFAULT_STD
 
 from src.oct_pipeline.udmil.trainings.losses import udmil_loss
 from src.oct_pipeline.udmil.models.udmil.udmil import get_ensemble_predictions
@@ -18,6 +11,13 @@ from sklearn.metrics import f1_score, accuracy_score
 from tqdm import tqdm
 import wandb
 
+def split_micro_batches(images, micro_batch_size=40):
+
+    for start in range(0, len(images), micro_batch_size):
+
+        end = min(start + micro_batch_size, len(images))
+
+        yield images[start:end]
 
 def print_mps_memory():
     allocated = torch.mps.current_allocated_memory()
@@ -46,15 +46,22 @@ def train_one_epoch(
     # for block in model.backbone.layer[:-4]:
         # block.eval()
     # Les couches dégelées en train
-    # model.backbone.layer3.train()
-    # model.backbone.layer4.train()
-
     # Les 4 derniers blocks restent en mode train
-    # for block in model.backbone.blocks[-4:]:
-        # block.train()
+    
 
     # Les têtes restent en mode train
+    # model.backbone.layer1.eval()
+    # model.backbone.layer2.eval()
+    # model.backbone.layer3.train()
+    # model.backbone.layer4.train()
     model.backbone.eval()
+    for block in model.backbone.blocks[-8:]:
+        block.train()
+    model.backbone.fc_norm.train()
+    # model.backbone.layer1.eval()
+    # model.backbone.layer2.eval()
+    # model.backbone.layer3.train()
+    # model.backbone.layer4.train()
     model.projection.train()
     model.classifier.train()
     
@@ -75,7 +82,6 @@ def train_one_epoch(
             reliability_manager.initialization_reliability(batch)
         )
 
-
         instance_labels = instance_labels.to(device).float()
 
         # --------------------------------------------------
@@ -91,6 +97,21 @@ def train_one_epoch(
                 images=images,
                 device=device,
             )
+        
+            # for block in model.backbone.blocks[-4:]:
+            #     block.train()
+            
+            
+            model.backbone.eval()
+            for block in model.backbone.blocks[-8:]:
+                block.train()
+            model.backbone.fc_norm.train()
+            # model.backbone.layer1.eval()
+            # model.backbone.layer2.eval()
+            # model.backbone.layer3.train()
+            # model.backbone.layer4.train()
+            model.projection.train()
+            model.classifier.train()
 
             # print("p_M", p_M)
             # print("p_M", p_M.shape)
@@ -111,14 +132,41 @@ def train_one_epoch(
 
         reliability = reliability.to(device).float()
 
+        # print("instance_labels", instance_labels.shape)
+        # print("instance_labels", instance_labels)
+        # print("reliability", reliability.shape)
+        # print("instance_labels", reliability)
+        # print("batch[bag_labels", batch["bag_labels"].shape)
+        # for reliability_val, instance, label in zip(reliability, instance_labels, batch["bag_labels"]):
+        #     print(
+        #         f"Reliability: {reliability_val.item():.4f} | "
+        #         f"Instance label: {instance.item():.4f} | "
+        #         f"Bag label: {label.item()}"
+        #     )
+
         # --------------------------------------------------
         # 3. Forward avec le modèle courant
         # --------------------------------------------------
 
+        # all_logits = []
+
+        optimizer.zero_grad()
+
+        # for micro_images in split_micro_batches(
+        #     images,
+        #     micro_batch_size=40
+        # ):
+
         logits = model(
             images,
-            return_features=False
+            return_features=False,
         ).reshape(-1)
+
+        #     all_logits.append(micro_logits)
+
+        # # Reconstruire les logits dans l'ordre initial
+
+        # logits = torch.cat(all_logits, dim=0)
 
         # print_mps_memory()
 
@@ -148,8 +196,6 @@ def train_one_epoch(
         # 5. Optimisation
         # --------------------------------------------------
 
-        optimizer.zero_grad()
-
         loss.backward()
 
         optimizer.step()
@@ -173,7 +219,8 @@ def val_one_epoch(
     reliability_manager,
     checkpoints,
     total_instances,
-    threshold = 0.5
+    threshold = 0.5,
+    
 ):
     model.eval()
 
@@ -198,7 +245,6 @@ def val_one_epoch(
             instance_labels, initial_reliability = (
                 reliability_manager.initialization_reliability(batch)
             )
-
 
             instance_labels = instance_labels.to(device).float()
 
@@ -228,11 +274,23 @@ def val_one_epoch(
 
             reliability = reliability.to(device).float()
 
-            # Batch = 4 -> shape = 40,1,162,256
+            # all_logits = []
+
+            # for micro_images in split_micro_batches(
+            #     images,
+            #     micro_batch_size=40
+            # ):
+    
             logits = model(
                 images,
                 return_features=False
             ).reshape(-1)
+    
+            #     all_logits.append(micro_logits)
+    
+            # # Reconstruire les logits dans l'ordre initial
+    
+            # logits = torch.cat(all_logits, dim=0)
 
             loss_dict = udmil_loss(
                 logits=logits,
@@ -250,22 +308,6 @@ def val_one_epoch(
             # print("logits.shape", logits.shape)
 
             probabilities = torch.sigmoid(logits)
-
-            # print("Logits min/max:",
-            #     logits.min().item(),
-            #     logits.max().item())
-
-            # print("Probabilities min/max:",
-            #     probabilities.min().item(),
-            #     probabilities.max().item())
-
-            # print("Probabilities mean:",
-            #     probabilities.mean().item())
-
-            # print("Instances prédites positives:",
-            #     (probabilities >= threshold).sum().item(),
-            #     "/",
-            #     len(probabilities))
                 
 
             # print("probabilities", logits)
@@ -273,16 +315,6 @@ def val_one_epoch(
 
             # Agrégation des prédictions par volume
             n_bags = len(bag_labels)
-
-            # for i in range(n_bags):
-            #     mask = bag_ids == i
-            
-            #     print(
-            #         f"Bag {i} | "
-            #         f"Label: {bag_labels[i].item()} | "
-            #         f"Max logit: {logits[mask].max().item():.4f} | "
-            #         f"Max probability: {probabilities[mask].max().item():.4f}"
-            #     )
 
             # Initialiser bag à 4 bags à 0
             bag_probabilities = torch.zeros(
@@ -348,31 +380,34 @@ def udmil_training_all(
     total_instances_val,
     learning_rate,
     checkpoint_dir,
-    run
+    run,
 ):
+    iteration = 1
 
     os.makedirs(checkpoint_dir, exist_ok=True)
     checkpoint_path = os.path.join(
         checkpoint_dir,
-        f"udmil_best.pth"
+        f"udmil_best_ite{iteration}.pth"
     )
 
     for param in model.parameters():
         param.requires_grad = False
 
-    # for block in model.backbone.blocks[-4:]:
-    #     for param in block.parameters():
-    #         param.requires_grad = True
+    for block in model.backbone.blocks[-8:]:
+        for param in block.parameters():
+            param.requires_grad = True
 
     # for layer in [model.backbone.layer3, model.backbone.layer4]:
     #     for param in layer.parameters():
     #         param.requires_grad = True
 
-    # for param in model.backbone.norm.parameters():
-    #     param.requires_grad = True
+    for param in model.backbone.fc_norm.parameters():
+        param.requires_grad = True
 
-    for param in model.backbone.parameters():
-        param.requires_grad = False
+    # for param in model.backbone.parameters():
+    #     param.requires_grad = False
+    # for param in model.backbone.parameters():
+    #     param.requires_grad = True
 
     for param in model.projection.parameters():
         param.requires_grad = True
@@ -387,36 +422,46 @@ def udmil_training_all(
             param.requires_grad
         )
 
-    # optimizer = torch.optim.Adam(
-    #     filter(
-    #         lambda p: p.requires_grad,
-    #         model.parameters()
-    #     ),
-    #     lr=learning_rate
-    # )
+    # learning_rate1 = 1e-5
 
     optimizer = torch.optim.AdamW([
-        # {
-        #     "params": model.backbone.blocks[-4:].parameters(),
-        #     "lr": 5e-6
-        # },
+        {
+            "params": model.backbone.blocks[-8:].parameters(),
+            "lr": learning_rate,
+            "weight_decay": 0.05,
+        },
         # {
         #     "params": list(model.backbone.layer3.parameters()) +
         #             list(model.backbone.layer4.parameters()),
-        #     "lr": 5e-6
+        #     "lr": learning_rate
+        # },
+         {
+            "params": model.backbone.fc_norm.parameters(),
+            "lr": learning_rate,
+            "weight_decay": 0.01,
+        },
+        # {
+        #     "params": model.backbone.parameters(),
+        #     "lr": learning_rate,
+        #     "weight_decay": 1e-4
         # },
         {
             "params": model.projection.parameters(),
-            "lr": learning_rate
+            "lr": learning_rate,
+            "weight_decay": 1e-4
         },
         {
             "params": model.classifier.parameters(),
-            "lr": learning_rate
+            "lr": learning_rate,
+            "weight_decay": 0
+
         }
 
-    ], weight_decay=1e-4)
+    ])
 
-    best_f1 = float("-inf")
+    best_val_f1 = float("-inf")
+    best_val_acc = float("-inf")
+    best_val_loss = float("+inf")
     patience_counter = 0
 
     epoch_checkpoints = []
@@ -466,13 +511,15 @@ def udmil_training_all(
             reliability_managers,
             checkpoints,
             total_instances_val,
-            threshold = 0.5
+            threshold = 0.5,
         )
         
         print(
-            f"Epoch {epoch + 1}/{epochs} "
-            f"Train loss: {train_loss:.4f} "
-            f"Val F1: {val_f1:.6f}"
+            f"| Epoch {epoch + 1}/{epochs} "
+            f"| Train loss: {train_loss:.4f} "
+            f"|Val F1: {val_f1:.6f}"
+            f"|Val Acc : {val_acc:.6f}"
+            f"|Val loss : {val_loss:.6f}"
         )
 
 
@@ -482,7 +529,6 @@ def udmil_training_all(
             "Val loss": val_loss,
             "Val F1": val_f1,
             "Val Acc": val_acc
-
         })
 
         val_scores.append(val_f1)
@@ -495,19 +541,32 @@ def udmil_training_all(
         # Best checkpoint
         # -------------------------
 
-        if val_f1 > best_f1:
+        in_phase_1 = len(checkpoints) < 2
 
-            best_f1 = val_f1
+        if val_f1 > best_val_f1:
+
+            best_val_f1 = val_f1
             patience_counter = 0
+            best_epoch_save = epoch +1
 
             torch.save(
                 model.state_dict(),
                 checkpoint_path
             )
+            print(f"saved model {iteration}")
 
-        else:
+        elif not in_phase_1:
             patience_counter += 1
 
+
+        # Best val_acc
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+
+        # Best val_loss
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+        
         # --------------------------------------
         # ADD CHECKPOINT TO ENSEMBLE
         # --------------------------------------
@@ -524,25 +583,19 @@ def udmil_training_all(
 
         if (epoch + 1) % 12 == 0:
 
-            #fine_tuned_lr = learning_rate * 0.1
-
             recent_scores = val_scores[-12:]
             recent_checkpoints = epoch_checkpoints[-12:]
 
             best_epoch = max(range(12), key=lambda i: recent_scores[i])
 
             # Récupérer l'indice de val_score maximum
-            top_k = 5
+            top_k = 3
 
             best_indices = sorted(
                 range(len(recent_scores)),
                 key=lambda i: recent_scores[i],
                 reverse=True
             )[:top_k]
-
-            # # pas avoir des indices négatifs -2, -1
-            # start = max(0, min(best_epoch - 2, 12 - 5))
-            # end = start + 5
 
             # checkpoints = recent_checkpoints[start:end]
             checkpoints = [
@@ -564,80 +617,101 @@ def udmil_training_all(
 
             model.load_state_dict(best_checkpoints)
 
-            # Freeze all layers
-            for param in model.parameters():
-                param.requires_grad = False
+            # Préparer l'itération suivante uniquement si nécessaire
+            if epoch + 1 < epochs:
 
-            # for block in model.backbone.blocks[-4:]:
-            #     for param in block.parameters():
-            #         param.requires_grad = True
+                # Freeze all layers
+                for param in model.parameters():
+                    param.requires_grad = False
 
-            # for layer in [model.backbone.layer3, model.backbone.layer4]:
-            #     for param in layer.parameters():
-            #         param.requires_grad = True
+                for block in model.backbone.blocks[-8:]:
+                    for param in block.parameters():
+                        param.requires_grad = True
 
-            # for param in model.backbone.norm.parameters():
-            #     param.requires_grad = True
-            for param in model.backbone.parameters():
-                param.requires_grad = False
+                # for layer in [model.backbone.layer3, model.backbone.layer4]:
+                #     for param in layer.parameters():
+                #         param.requires_grad = True
 
-            # Freeze/unfreeze projection layer
-            for param in model.projection.parameters():
-                param.requires_grad = True
+                for param in model.backbone.fc_norm.parameters():
+                    param.requires_grad = True
+                # for param in model.backbone.parameters():
+                #     param.requires_grad = False
 
-            # Freeze/unfreeze classification layer
-            for param in model.classifier.parameters():
-                param.requires_grad = True
+                # for param in model.backbone.parameters():
+                #     param.requires_grad = True
 
-            # Recreate optimizer with trainable parameters only
-            # learning_rate *= 0.5
-            # optimizer = torch.optim.AdamW(
-            #     filter(
-            #         lambda p: p.requires_grad,
-            #         model.parameters()
-            #     ),
-            #     lr=learning_rate,
-            #     weight_decay=1e-4
-            # )
+                # Freeze/unfreeze projection layer
+                for param in model.projection.parameters():
+                    param.requires_grad = True
 
-            optimizer = torch.optim.AdamW([
-                # {
-                #     "params": model.backbone.blocks[-4:].parameters(),
-                #     "lr": 5e-6
-                # },
-                # {
-                #     "params": list(model.backbone.layer3.parameters()) +
-                #             list(model.backbone.layer4.parameters()),
-                #     "lr": 5e-6
-                # },
-                {
-                    "params": model.projection.parameters(),
-                    "lr": learning_rate
-                },
-                {
-                    "params": model.classifier.parameters(),
-                    "lr": learning_rate
-                }
+                # Freeze/unfreeze classification layer
+                for param in model.classifier.parameters():
+                    param.requires_grad = True
 
-            ], weight_decay=1e-4)
+                # learning_rate *= 0.1
+                # learning_rate1 *= 0.1
+                optimizer = torch.optim.AdamW([
+                    {
+                        "params": model.backbone.blocks[-8:].parameters(),
+                        "lr": learning_rate,
+                        "weight_decay": 0.05,
+                    },
+                    # {
+                    #     "params": list(model.backbone.layer3.parameters()) +
+                    #             list(model.backbone.layer4.parameters()),
+                    #     "lr": learning_rate
+                    # },
+                     {
+                        "params": model.backbone.fc_norm.parameters(),
+                        "lr": learning_rate,
+                        "weight_decay": 0.01,
+                    },
+                    # {
+                    #     "params": model.backbone.parameters(),
+                    #     "lr": learning_rate,
+                    #     "weight_decay": 1e-4
+                    # },
+                    {
+                        "params": model.projection.parameters(),
+                        "lr": learning_rate,
+                        "weight_decay": 1e-4
+                    },
+                    {
+                        "params": model.classifier.parameters(),
+                        "lr": learning_rate,
+                        "weight_decay": 0
+                    }
 
-            # Clear checkpoints for next block
-            epoch_checkpoints = []
-            val_scores = []
-            patience_counter = 0
+                ])
+
+                # Clear checkpoints for next block
+                epoch_checkpoints = []
+                val_scores = []
+                patience_counter = 0
+
+                iteration += 1
+
+                best_val_f1 = float("-inf")
+
+                checkpoint_path = os.path.join(
+                    checkpoint_dir,
+                    f"udmil_best_ite{iteration}.pth"
+                )
+            
+            # best_val_f1 = float("-inf")
 
             # -------------------------
             # Early stopping
             # -------------------------
 
-            # if patience_counter >= early_stopping:
+        if patience_counter >= early_stopping:
 
-            #     print(
-            #         f"Early stopping"
-            #         f"at epoch {epoch + 1}"
-            #     )
+            print(
+                f"Early stopping"
+                f"at epoch {epoch + 1}"
+            )
 
-            #     break
+            break
 
         # -------------------------
         # Load best checkpoint
@@ -651,16 +725,11 @@ def udmil_training_all(
     #     )
     # )
 
-    # Création d'un artifact W&B
-    artifact = wandb.Artifact(
-        name="udmil-best-model",
-        type="model"
-    )
-
-    artifact.add_file("models/udmil/udmil_best.pth")
-
-    # Envoi vers W&B
-    run.log_artifact(artifact)
+    run.log({
+        "best_val_F1" : best_val_f1,
+        "best_val_Acc": best_val_acc,
+        "best_val_loss": best_val_loss
+    })
 
     best_weights = torch.load(
         checkpoint_path,
@@ -668,16 +737,24 @@ def udmil_training_all(
         weights_only=True
     )
 
+    # Création d'un artifact W&B
+    artifact = wandb.Artifact(
+        name="udmil-best-model",
+        type="model"
+    )
+
+    artifact.add_file(checkpoint_path)
+
+    # Envoi vers W&B
+    run.log_artifact(artifact)
+
+    print("epoch model save", best_epoch_save)
+
     # model.load_state_dict(best_weights)
 
     # best_weights = model
-    best_f1_scores = best_f1
 
-    print(
-        f"Best F1 : {best_f1:.4f}"
-    )
-
-    return best_weights, best_f1_scores, liste_train_loss, liste_val_loss, val_f1_score, val_accuracy
+    return best_weights, liste_train_loss, liste_val_loss, val_f1_score, val_accuracy
 
 
 

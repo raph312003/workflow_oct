@@ -30,21 +30,25 @@ class VisionTransformer(timm.models.vision_transformer.VisionTransformer):
             x = blk(x)
 
         if self.global_pool:
-            x = x[:, 1:, :].mean(dim=1,keepdim=True)  # global pool without cls token
+            # x = x[:, 1:, :].mean(dim=1,keepdim=True)  # global pool without cls token
+            x = x[:, 1:, :].mean(dim=1)  # global pool without cls token
             outcome = self.fc_norm(x)
+            # renvoi # [4, 1, 1024] # problème
+            # moyenne des 196 tokens
+
         else:
             x = self.norm(x)
             outcome = x[:, 0]
+            # Récupère les 197 tokens 
 
-        return outcome
+        return outcome # shape [B, 1, 1024] if global_pool else [B, 197, 1024]
 
 
 def RETFound_mae(**kwargs):
     model = VisionTransformer(
         patch_size=16, embed_dim=1024, depth=24, num_heads=16, mlp_ratio=4, qkv_bias=True,
         norm_layer=partial(nn.LayerNorm, eps=1e-6), **kwargs)
-    
-    # Supprimer tête de classification
+
     model.head = nn.Identity()
     return model
 

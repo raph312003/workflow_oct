@@ -24,6 +24,7 @@ def train_one_epoch(
         bag_labels = batch["bag_labels"].to(device)
 
         # UDMIL + RNN
+        # print("image.shape", images.shape)
         logits = model(
             images=images,
             bag_ids=bag_ids,
@@ -104,13 +105,13 @@ def val_one_epoch(
 
             probs = torch.softmax(logits, dim=1)
 
-            print("Predictions:", predictions.tolist())
-            print("Labels:", bag_labels.tolist())
+            # print("Predictions:", predictions.tolist())
+            # print("Labels:", bag_labels.tolist())
 
-            print(
-                "Mean probability class 1:",
-                probs[:, 1].mean().item()
-            )
+            # print(
+            #     "Mean probability class 1:",
+            #     probs[:, 1].mean().item()
+            # )
 
             all_predictions.extend(
                 predictions.cpu().tolist()
@@ -196,8 +197,9 @@ def RNN_trainer_all(
 
     criterion = nn.CrossEntropyLoss()
 
-    best_loss= float("+inf")
-    best_f1= float("-inf")
+    best_loss = float("+inf")
+    best_val_f1 = float("-inf")
+    best_val_acc = float("-inf")
     patience_counter = 0
 
     list_train_loss = []
@@ -233,7 +235,7 @@ def RNN_trainer_all(
             desc=f" Val {epoch + 1}/{epochs}"
         )
 
-        val_loss, val_f1, val_accuracy, cm = val_one_epoch(
+        val_loss, val_f1, val_acc, cm = val_one_epoch(
             val_dataloader=val_bar,
             model=model,
             device=device,
@@ -246,7 +248,7 @@ def RNN_trainer_all(
             f"| Train loss: {train_loss:.4f} "
             f"| Val loss: {val_loss:.4f} "
             f"| Val F1: {val_f1:.4f} "
-            f"| Val Acc: {val_accuracy:.4f}"
+            f"| Val Acc: {val_acc:.4f}"
         )
 
         wandb.log({
@@ -254,23 +256,24 @@ def RNN_trainer_all(
             "Train loss" : train_loss,
             "Val loss": val_loss,
             "Val F1": val_f1,
-            "Val Acc": val_accuracy
+            "Val Acc": val_acc
         })
 
         # --------------------------------
         # 4. Best checkpoint
         # --------------------------------
 
-        if val_f1 > best_f1:
-        
-            best_f1 = val_f1
-                    
+        if val_f1 > best_val_f1:
+            best_val_f1 = val_f1
 
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+                    
         if val_loss < best_loss:
 
             best_loss = val_loss
             patience_counter = 0
-
+                        
             torch.save(
                 model.state_dict(),
                 checkpoint_path
@@ -296,6 +299,12 @@ def RNN_trainer_all(
     # 6. Load best model
     # --------------------------------
 
+    run.log({
+        "best_val_F1" : best_val_f1,
+        "best_val_Acc": best_val_acc,
+        "best_val_loss": best_loss
+    })
+
     model.load_state_dict(
         torch.load(
             checkpoint_path,
@@ -316,11 +325,8 @@ def RNN_trainer_all(
     run.log_artifact(artifact)
 
     best_weights = model
-    best_f1_scores = best_f1
+    best_f1_scores = best_val_f1
 
-    print(
-        f"Best F1 : {best_loss:.4f}"
-    )
 
     return best_weights, best_f1_scores, list_train_loss, list_val_loss
 

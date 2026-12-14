@@ -1,27 +1,40 @@
 dataset : scripts/labels/dataset.csv
-checkpoint_udmil : models/udmil/udmil_best.pth
+checkpoint_udmil : models/udmil/udmil_best_ite2.pth
 checkpoint_rnn : models/rnn/RNN_best.pth
 display_dir :  display_dir
 username : 6fef28b0-6242-1041-9be8-290d06645fc2
 password : Ecorans3105@
 url : https://www.intranet.disp-lab.fr/remote.php/dav/files/6fef28b0-6242-1041-9be8-290d06645fc2/
 batch_size : 1
+gradcam: udmil # combine_model, udmil
+
+state : eval1 # eval eval1 train
+target_layer : layer2
+target_class : 1
+
+wandb:
+  enabled: True
+  projet : udmil
+  udmil_model : udmil-best-model:v71 #udmil-best-model:v31 
+  rnn_model : rnn-best-model:v68 #rnn-best-model:v28
 
 resnet :
-  enabled : True
-  output_backbone_feature : 2048
-  size : [256, 162]
-  name : CNN-Resnet50
+  enabled : False
+  output_backbone_feature : 512 # 2048 
+  size : [224, 224]
+  name : CNN-Resnet18
 
 retfound :
-  enabled: false
+  enabled: True
   output_backbone_feature : 1024 # CLS
-  size : [256, 160]
+  size : [224, 224]
   path_retfound : models/retfound/RETFound_oct_weights.pth
   name : ViT-Retfound
   in_chans : 3
+  global_pool : True
 
-feature_dim : 516
+mlp_feature : 512 # 512, 256
+feature_dim : 1024 # 1024 512
 hidden_dim : 256
 fc_hidden_dim : 128
 num_classes : 2

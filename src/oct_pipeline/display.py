@@ -8,6 +8,16 @@ import torch
 import cv2
 
 from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
+import time
+import gc
+
+class PositiveTarget:
+    def __call__(self, model_output):
+        return model_output[0]
+
+class NegativeTarget:
+    def __call__(self, model_output):
+        return -model_output[0]
 
 
 class BinaryClassifierOutputTarget:
@@ -69,70 +79,61 @@ def bounding_boxs_lesions(labels, nombre_lesions):
     return mask, bmask
 
 
-# def show_oct_cam(
-#     cube,
-#     cam,
-#     cam_model,
-#     patient_dir,
-#     id_p,
-#     id_v,
-#     ps,
-#     bag_label,
-#     prediction,
-#     bag_ids,
-#     scan_indices
-# ):
+def tensor2image(x, i=0, p=99):
+    x = x[i, 0].detach().cpu().float().clamp(min=0).numpy()
+    x = cv2.resize(x, (224, 224), interpolation=cv2.INTER_LINEAR)
+    x = np.clip(x / (np.percentile(x, p) + 1e-8), 0, 1)
+    return x
 
-#     prediction = prediction.cpu().item()
+def print_mps_memory(label):
+    torch.mps.synchronize()
 
-#     n = cube.shape[0]
+    allocated = torch.mps.current_allocated_memory() / 1024**3
+    driver = torch.mps.driver_allocated_memory() / 1024**3
 
-#     idx = sorted(set([0, n // 4, n // 2, 3 * n // 4, n - 1]))
+    print(
+        f"{label} | "
+        f"Allocated: {allocated:.2f} GB | "
+        f"Driver: {driver:.2f} GB"
+    )
 
-#     asp = (ps[0] / ps[1]) if ps else "auto"
+def select_uniform_slices(n, n_slices=5):
+    """
+    Sélectionne uniformément n_slices B-scans parmi n B-scans.
+    Inclut toujours le premier et le dernier B-scan.
+    """
+    if n_slices <= 0:
+        raise ValueError("n_slices doit être supérieur à 0")
 
-#     cam_model.bag_ids = bag_ids
-#     cam_model.scan_indices = scan_indices
-#     cam_model.num_bags = 1
+    if n_slices >= n:
+        return list(range(n))
 
-#     with torch.enable_grad():
+    idx = np.linspace(0, n - 1, n_slices, dtype=int)
 
-#         print("cube", cube.shape)
-#         grayscale_cams = cam(
-#             input_tensor=cube,
-#             targets=[ClassifierOutputTarget(0)]
-#         )
+    return idx.tolist()
 
-#     fig, axes = plt.subplots(
-#         len(idx), 4,
-#         figsize=(12, 4 * len(idx))
-#     )
+import gc
 
-#     for ax, i in zip(np.atleast_1d(axes), idx):
+def clear_cam(cam):
+    # libère le graphe gardé par pytorch_grad_cam
+    if hasattr(cam, "outputs"):
+        cam.outputs = None
+    ag = cam.activations_and_grads
+    ag.activations.clear()
+    ag.gradients.clear()
 
-#         bscan = cube[i, 0].detach().cpu().numpy()
-
-#         cam_map = grayscale_cams[i]
-
-#         ax[0].imshow(bscan, cmap="gray", aspect=asp)
-#         ax[0].set_title(f"B-scan {i}")
-
-#         ax[1].imshow(cam_map, cmap="jet")
-#         ax[1].set_title("Grad-CAM")
-
-#         ax[2].imshow(bscan, cmap="gray", aspect=asp)
-#         ax[2].imshow(cam_map, cmap="jet", alpha=0.4)
-#         ax[2].set_title("Overlay")
-
-#         ax[3].axis("off")
-
-#     plt.tight_layout()
-#     plt.show()
+def free_mps():
+    gc.collect()
+    if torch.backends.mps.is_available():
+        torch.mps.synchronize()
+        torch.mps.empty_cache()
 
 
-def show_oct_cam(
+
+def show_oct_cam_retfound(
     cube,
-    cam,
+    cam_0,
+    cam_1,
     patient_dir,
     id_p,
     id_v,
@@ -140,53 +141,101 @@ def show_oct_cam(
     bag_labels,
     prediction,
     bag_ids,
-    scan_indices
+    scan_indices,
+    instance_logits
+
 ):
 
-    prediction = prediction.cpu().item() if torch.is_tensor(prediction) else prediction
+    # prediction_bags = prediction.cpu().item() if torch.is_tensor(prediction) else prediction
 
-    n = cube.shape[0]
+    # n = cube.shape[0]
+    
 
-    # Sélection uniforme de 5 B-scans
-    idx = sorted(set([
-        0,
-        n // 4,
-        n // 2,
-        3 * n // 4,
-        n - 1
-    ]))
+    # # Sélection uniforme de 5 B-scans
+    # idx = sorted(set([
+    #     0,
+    #     n // 4,
+    #     n // 2,
+    #     3 * n // 4,
+    #     n - 1
+    # ]))
 
     asp = (ps[0] / ps[1]) if ps else "auto"
 
-    
+    prediction_bags = (
+        prediction.cpu().item()
+        if torch.is_tensor(prediction)
+        else int(prediction)
+    )
 
-    # Calcul des deux Grad-CAM une seule fois par volume
+    n = cube.shape[0]
+
+    # Prédictions UD-MIL sur TOUTES les B-scans
+    all_instance_probabilities = torch.sigmoid(instance_logits.reshape(-1))
+
+    all_instance_preds = (
+        all_instance_probabilities >= 0.5
+    ).int()
+
+    # Règle OR sur toutes les instances
+    prediction_volume = int(torch.any(all_instance_preds == 1).item())
+
+    print(
+        "Patient_id", id_p,
+        "prediction_volume_instance", prediction_volume
+    )
+
+    # Sélection uniquement pour la visualisation
+    # idx = sorted(set([
+    #     0,
+    #     n // 3,
+    #     2 * n // 3,
+    #     n - 1
+    # ]))
+
+    idx = select_uniform_slices(n, n_slices=10)
+
+    instance_preds = all_instance_preds[idx].cpu().tolist()
+
     with torch.enable_grad():
 
-        target = ClassifierOutputTarget(int(prediction))
-        
-        grayscale_cams = cam(
-            input_tensor=cube,
-            targets=[target]
+        # Sélection des B-scans
+        selected_cube = cube[idx]
+
+        # Targets correspondant aux prédictions de chaque B-scan
+        targets_instance = [
+            PositiveTarget() if pred == 1 else NegativeTarget()
+            for pred in instance_preds
+        ]
+
+        # Grad-CAM instance en un seul appel
+        grayscale_cams_instance = cam_1(
+            input_tensor=selected_cube,
+            targets=targets_instance
         )
+        print("Patient_id", id_p, "prediction_instance", instance_preds)
 
-        # grayscale_cams_0 = cam(
+        clear_cam(cam_1)
+
+        # # Grad-CAM bag : calcul sur le volume complet
+        # target_bag = [
+        #     ClassifierOutputTarget(int(prediction_bags))
+        # ]
+
+        # grayscale_cams_bag = cam_0(
         #     input_tensor=cube,
-        #     targets=[ClassifierOutputTarget(0)]
+        #     targets=target_bag
         # )
 
-        # grayscale_cams_1 = cam(
-        #     input_tensor=cube,
-        #     targets=[ClassifierOutputTarget(1)]
-        # )
+        # clear_cam(cam_0)
 
-    # print("CAM target 0:", grayscale_cams_0.shape)
-    # print("CAM target 1:", grayscale_cams_1.shape)
-    print("CAM target 1:", grayscale_cams.shape)
+        free_mps()
 
+
+    
     fig, axes = plt.subplots(
         len(idx),
-        3,#5
+        4,#5 6
         figsize=(18, 4 * len(idx))
     )
 
@@ -199,16 +248,17 @@ def show_oct_cam(
         bscan = cube[i_n, 0].detach().cpu().numpy()
 
         # CAM correspondante
-        # cam_0 = grayscale_cams_0[i_n]
-        # cam_1 = grayscale_cams_1[i_n]
-        cam = grayscale_cams[i_n]
+        # cam_bag = grayscale_cams_bag[i_n]
+        cam_instance = grayscale_cams_instance[row]
+
+        pred_i = instance_preds[row]
 
         # Seuils pour les masques
         threshold = 0.7
 
         # mask_0 = (cam_0 >= threshold).astype(np.uint8)
         # mask_1 = (cam_1 >= threshold).astype(np.uint8)
-        mask = (cam >= threshold).astype(np.uint8)
+        mask = (cam_instance >= threshold).astype(np.uint8)
 
         # Original
         axes[row, 0].imshow(
@@ -226,56 +276,47 @@ def show_oct_cam(
             aspect=asp
         )
         axes[row, 1].imshow(
-            cam,
+            cam_instance,
             cmap="jet",
             alpha=0.5,
             vmin=0,
             vmax=1,
             aspect=asp
         )
-        axes[row, 1].set_title("Grad-CAM Target 0")
+        axes[row, 1].set_title(f"Grad-CAM, instance pred {pred_i}")
         axes[row, 1].axis("off")
 
-        # # Grad-CAM Target 1
         # axes[row, 2].imshow(
         #     bscan,
         #     cmap="gray",
         #     aspect=asp
         # )
         # axes[row, 2].imshow(
-        #     cam_1,
+        #     cam_bag,
         #     cmap="jet",
+            
         #     alpha=0.5,
         #     vmin=0,
         #     vmax=1,
         #     aspect=asp
         # )
-        # axes[row, 2].set_title("Grad-CAM Target 1")
-        # axes[row, 2].axis("off")
+        # axes[row, 2].set_title(f"Grad-CAM, bag pred {prediction_bags}")
+        axes[row, 2].axis("off")
 
         # Masque Target 0
-        axes[row, 2].imshow(
+        axes[row, 3].imshow(
             mask,
             cmap="gray",
             aspect=asp
         )
-        axes[row, 2].set_title("Mask Target 0")
-        axes[row, 2].axis("off")
-
-        # # Masque Target 1
-        # axes[row, 4].imshow(
-        #     mask_1,
-        #     cmap="gray",
-        #     aspect=asp
-        # )
-        # axes[row, 4].set_title("Mask Target 1")
-        # axes[row, 4].axis("off")
+        axes[row, 3].set_title(f"bags pred={prediction_bags}, target={bag_labels}")
+        axes[row, 3].axis("off")
 
     fig.suptitle(
         f"OPT - Patient {id_p} - Visit {id_v}\n"
         f"Shape={cube.shape} | "
         f"Label={bag_labels} | "
-        f"Prediction={prediction} | "
+        f"Prediction={prediction_bags} | "
         f"Spacing={ps}"
     )
 
@@ -284,7 +325,7 @@ def show_oct_cam(
     fig.savefig(
         os.path.join(
             patient_dir,
-            f"OPT_cam_{id_p}_{id_v}_label_{bag_labels}_pred_{prediction}.png"
+            f"OPT_cam_{id_p}_{id_v}_label_{bag_labels}_pred_{prediction_bags}.png"
         ),
         dpi=200,
         bbox_inches="tight"
@@ -292,7 +333,238 @@ def show_oct_cam(
 
     plt.close(fig)
 
+    return prediction_volume, prediction_bags
 
+def show_oct_cam_resnet(
+    cube,
+    cam_0,
+    cam_1,
+    patient_dir,
+    id_p,
+    id_v,
+    ps,
+    bag_labels,
+    prediction,
+    bag_ids,
+    scan_indices,
+    rcam_bag,
+    rcam_instance,
+    instance_logits
+):
+
+    prediction_bags = prediction.cpu().item() if torch.is_tensor(prediction) else prediction
+
+    n = cube.shape[0]
+
+    # Sélection uniforme de 5 B-scans
+    idx = sorted(set([
+        0,
+        n // 4,
+        n // 2,
+        3 * n // 4,
+        n - 1
+    ]))
+
+    asp = (ps[0] / ps[1]) if ps else "auto"
+
+    grayscale_cams_instance = []
+    grayscale_cams_bag = []
+    instance_preds = []          # prédictions par B-scan
+
+    with torch.enable_grad():
+
+        # ---- Instances -----
+        for i in range(cube.shape[0]):
+
+            # prediction pour chaque instance
+            logits_instance = instance_logits[i]
+            # sigmoid
+            instance_probabilities = torch.sigmoid(logits_instance)
+            # 0 ou 1
+
+            prediction_instance = (
+                instance_probabilities >= 0.5
+            ).int()
+
+            pred_i = int(prediction_instance.item())
+            instance_preds.append(pred_i)
+
+            print("Patient_id", id_p, "prediction_instance", prediction_instance)
+
+            bscan = cube[i:i+1]
+
+            if prediction_instance == 1:
+                target = [PositiveTarget()]
+            else:
+                target = [NegativeTarget()]
+
+            grayscale_cam_1 = cam_1(
+                input_tensor=bscan,
+                targets=target
+            )[0]
+
+            grayscale_cams_instance.append(grayscale_cam_1)
+
+        # Volume prediciton avec Udmil 
+        # Si une instance =1 alors volume =1 
+        prediction_volume = 1 if any(pred == 1 for pred in instance_preds) else 0
+        print("Patient_id", id_p, "prediction_volume_instance", prediction_volume)
+        
+        # ---- Bags -----
+
+        target_bag = [
+            ClassifierOutputTarget(int(prediction_bags))
+        ]
+
+        # cube = cube.detach().clone().requires_grad_(True)
+        print("Patient_id", id_p, "prediction_bags", prediction_bags)
+
+        grayscale_cams_bag = cam_0(
+            input_tensor=cube,
+            targets=target_bag
+        )
+
+    # grayscale_cams_bag = np.stack(grayscale_cams_bag)
+    grayscale_cams_instance = np.stack(grayscale_cams_instance)
+
+
+    
+    fig, axes = plt.subplots(
+        len(idx),
+        6,#5 6
+        figsize=(18, 4 * len(idx))
+    )
+
+    if len(idx) == 1:
+        axes = axes[np.newaxis, :]
+
+    for row, i_n in enumerate(idx):
+
+        # Image OCT
+        bscan = cube[i_n, 0].detach().cpu().numpy()
+
+        # CAM correspondante
+        cam_bag = grayscale_cams_bag[i_n]
+        cam_instance = grayscale_cams_instance[i_n]
+        # print(cam)
+        rcam_bag_img = tensor2image(rcam_bag, i_n)
+        rcam_instance_img = tensor2image(rcam_instance, i_n)
+
+        pred_i = instance_preds[i_n]
+
+        # Seuils pour les masques
+        threshold = 0.8
+
+        # mask_0 = (cam_0 >= threshold).astype(np.uint8)
+        # mask_1 = (cam_1 >= threshold).astype(np.uint8)
+        mask = (rcam_instance_img >= threshold).astype(np.uint8)
+
+        # Original
+        axes[row, 0].imshow(
+            bscan,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 0].set_title(f"OCT - B-scan {i_n}")
+        axes[row, 0].axis("off")
+
+        # Grad-CAM Target 0
+        axes[row, 1].imshow(
+            bscan,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 1].imshow(
+            cam_instance,
+            cmap="jet",
+            alpha=0.5,
+            vmin=0,
+            vmax=1,
+            aspect=asp
+        )
+        axes[row, 1].set_title(f"Grad-CAM, instance pred {pred_i}")
+        axes[row, 1].axis("off")
+
+        axes[row, 2].imshow(
+            bscan,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 2].imshow(
+            rcam_instance_img,
+            cmap="jet",
+            alpha=0.5,
+            vmin=0,
+            vmax=1,
+            aspect=asp
+        )
+        axes[row, 2].set_title(f"Relevant CAM, instance pred {pred_i} ")
+        axes[row, 2].axis("off")
+
+        axes[row, 3].imshow(
+            bscan,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 3].imshow(
+            cam_bag,
+            cmap="jet",
+            
+            alpha=0.5,
+            vmin=0,
+            vmax=1,
+            aspect=asp
+        )
+        axes[row, 3].set_title(f"Grad-CAM, bag pred {prediction_bags}")
+        axes[row, 3].axis("off")
+
+        axes[row, 4].imshow(
+            bscan,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 4].imshow(
+            rcam_bag_img,
+            cmap="jet",
+            alpha=0.5,
+            vmin=0,
+            vmax=1,
+            aspect=asp
+        )
+        axes[row, 4].set_title(f"Relevant CAM, bag pred {prediction_bags} ")
+        axes[row, 4].axis("off")
+
+        # Masque Target 0
+        axes[row, 5].imshow(
+            mask,
+            cmap="gray",
+            aspect=asp
+        )
+        axes[row, 5].set_title(f"bags pred={prediction_bags}, target={bag_labels}")
+        axes[row, 5].axis("off")
+
+    fig.suptitle(
+        f"OPT - Patient {id_p} - Visit {id_v}\n"
+        f"Shape={cube.shape} | "
+        f"Label={bag_labels} | "
+        f"Prediction={prediction_bags} | "
+        f"Spacing={ps}"
+    )
+
+    plt.tight_layout()
+
+    fig.savefig(
+        os.path.join(
+            patient_dir,
+            f"OPT_cam_{id_p}_{id_v}_label_{bag_labels}_pred_{prediction_bags}.png"
+        ),
+        dpi=200,
+        bbox_inches="tight"
+    )
+
+    plt.close(fig)
+
+    return prediction_volume, prediction_bags
 
 def display_train_val_loss(train_loss, val_loss, plot_dir):
 
@@ -346,143 +618,3 @@ def display_train_val_F1_score(train_loss, val_loss, plot_dir):
     plt.tight_layout()
     plt.savefig(os.path.join(plot_dir, f"F1_acc_curves.png"))
     plt.close()
-
-
-
-# def show_oct_cam(cube, cam, cam_model, patient_dir, id_p, id_v, ps, bag_labels, prediction, bag_ids, scan_indices):
-#     prediction = prediction.cpu().numpy().item()
-    
-#     n = cube[:,0,:,:].cpu().numpy().shape[0]
-#     idx = [0, n // 4, n // 2, 3 * n // 4, n - 1]
-#     idx = sorted(set(idx))
-
-#     # ps = pixel_spacing(ds)
-#     asp = (ps[0] / ps[1]) if ps else "auto"
-
-#     cam_model.bag_ids = bag_ids
-#     cam_model.scan_indices = scan_indices
-#     cam_model.num_bags = 1
-
-#     fig, axes = plt.subplots(
-#         len(idx), 4,
-#         figsize=(12, 4 * len(idx))
-#     )
-
-#     for ax, i_n in zip(np.atleast_1d(axes), idx):
-
-#         visualizations_0 = []
-#         visualizations_1 = []
-
-#         for i in range(cube.shape[0]):
-
-#             bscan = cube[i:i+1]  # [1, 1, H, W]
-#             # bscan = bscan.transpose(2, 3)
-
-#             with torch.enable_grad():
-#                 print("bscan.shape", bscan.shape)
-#                 grayscale_cam_0 = cam(input_tensor=bscan, targets=[BinaryClassifierOutputTarget(0)])[0]
-#                 grayscale_cam_1 = cam(input_tensor=bscan, targets=[BinaryClassifierOutputTarget(1)])[0]
-
-#             bscan_np = bscan[0, 0].detach().cpu().numpy()
-
-#             bscan_rgb = np.repeat(
-#                 bscan_np[..., None],
-#                 3,
-#                 axis=-1
-#             )
-
-#             visualization_0 = show_cam_on_image(
-#                 bscan_rgb.astype(np.float32),
-#                 grayscale_cam_0,
-#                 use_rgb=True
-#             )
-
-#             visualization_1 = show_cam_on_image(
-#                 bscan_rgb.astype(np.float32),
-#                 grayscale_cam_1,
-#                 use_rgb=True
-#             )
-
-#             visualizations_0.append(visualization_0)
-#             visualizations_1.append(visualization_1)
-
-#         arr_vis_0 = np.array(visualizations_0)
-#         arr_vis_1 = np.array(visualizations_1)
-
-#         ax[0].imshow(
-#             arr_vis_0[i_n], # autoscale(cube[i])
-#             cmap="gray",
-#             aspect=asp
-#         )
-#         ax[0].set_title(f"B-scan (y=0) {i_n}/{n-1}")
-#         ax[0].axis("off")
-
-#         ax[1].imshow(
-#             arr_vis_1[i_n], # autoscale(cube[i])
-#             cmap="gray",
-#             aspect=asp
-#         )
-#         ax[1].set_title(f"B-scan (y=1) {i_n}/{n-1}")
-#         ax[1].axis("off")
-
-#         threshold = 0.7
-
-#         mask = (grayscale_cam_1 >= threshold).astype(np.uint8)
-
-#         # contours
-#         contours, hierarchy = cv2.findContours(
-#             mask,
-#             cv2.RETR_EXTERNAL,
-#             cv2.CHAIN_APPROX_SIMPLE
-#         )
-
-#         # print(len(contours))
-
-#         # Identifiant chaque contours
-#         labeled_mask = np.zeros(mask.shape, dtype=np.uint16)
-
-#         for i, contour in enumerate(contours, start=1):
-
-#             cv2.drawContours(
-#                 labeled_mask,
-#                 [contour],
-#                 contourIdx=-1,
-#                 color=int(i),
-#                 thickness=cv2.FILLED
-#             )
-
-#         # print("Nombre de régions :", len(contours))
-
-#         _, bmask = bounding_boxs_lesions(labeled_mask, contours)
-
-#         # Conversion CAM into mask
-#         ax[2].imshow(
-#             mask, # autoscale(cube[i])
-#             cmap="gray",
-#             aspect=asp
-#         )
-#         ax[2].set_title(f"B-scan (y=0) {i_n}/{n-1}")
-#         ax[2].axis("off")
-
-#         # Bounding boxes for different lesion
-#         ax[3].imshow(
-#             bmask, # autoscale(cube[i])
-#             cmap="nipy_spectral",
-#             aspect=asp
-#         )
-#         ax[3].set_title(f"B-scan (y=0) {i_n}/{n-1}")
-#         ax[3].axis("off")
-
-#     fig.suptitle(
-#         # f"OPT - {ds.get('ImageLaterality', '?')} "
-#         f"- {cube.shape} "
-#         f"range [{cube.min():.0f}, {cube.max():.0f}] "
-#         f"spacing={ps} "
-#     )
-
-#     fig.savefig(
-#         os.path.join(patient_dir, f"OPT_cam_{id_p}_{id_v}_label_{bag_labels}_pred_{prediction}.png"),
-#         dpi=200,
-#         bbox_inches="tight"
-#     )
-#     plt.close(fig)

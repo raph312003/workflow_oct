@@ -15,6 +15,24 @@ from src.oct_pipeline.loading import load_opt, to_float, pixel_spacing, autoscal
 from pathlib import Path
 import hashlib
 
+def normalize_scan(scan, eps=1e-8):
+
+    scan = scan.astype(np.float32)
+
+    # 1. Standardisation (Z-score)
+    mean = scan.mean()
+    std = scan.std()
+
+    scan = (scan - mean) / (std + eps)
+
+    # 2. Min-Max normalization
+    scan_min = scan.min()
+    scan_max = scan.max()
+
+    scan = (scan - scan_min) / (scan_max - scan_min + eps)
+
+    return scan
+
 
 CACHE_DIR = Path("datasets/cache_dicom")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -60,11 +78,21 @@ class OCTDataset(Dataset):
         ds = read_dicom_webdav(self.client, path)
         arr = ds.pixel_array
 
-        # mid_slice = arr.shape[0]//2
-        # s_min = mid_slice-5
-        # s_max = mid_slice+5
+        n_slices = arr.shape[0]
+        mid_slice = n_slices // 2
 
-        # arr = arr[s_min:s_max,...]
+        n_slices_to_select = 60
+
+        s_min = max(0, mid_slice - n_slices_to_select // 2)
+        s_max = min(n_slices, s_min + n_slices_to_select)
+
+        # Ajuster le début si le volume est suffisamment grand
+        s_min = max(0, s_max - n_slices_to_select)
+
+        arr = arr[s_min:s_max, ...]
+        # print("Nombre initial de B-scans :", ds.pixel_array.shape[0])
+        # print("Indices sélectionnés :", s_min, s_max)
+        # print("Nombre de B-scans sélectionnés :", arr.shape[0])
         # print("arr_shape", arr.shape)
 
         # pixel spacing
@@ -82,17 +110,10 @@ class OCTDataset(Dataset):
 
         for scan in arr:
 
-            #Normalisation individuelle
-            scan_min = scan.min()
-            scan_max = scan.max()
-
-            if scan_max > scan_min:
-                scan = (scan - scan_min) / (scan_max - scan_min)
-            else:
-                scan = np.zeros_like(scan)
+            scan = normalize_scan(scan)
+            # scan = autoscale(scan)
 
             scan = (scan * 255).astype(np.uint8)
-            # scan = autoscale(scan)
 
             scan = np.ascontiguousarray(scan, dtype=np.uint8)
 
@@ -122,6 +143,19 @@ class OCTDataset(Dataset):
             "ps": ps
         }
 
+
+def split_micro_batches(images, micro_batch_size=40):
+
+    micro_batches = []
+
+    for start in range(0, len(images), micro_batch_size):
+        end = start + micro_batch_size
+
+        micro_batches.append(
+            images[start:end]
+        )
+
+    return micro_batches
 
 
 def collate_bags(batch):

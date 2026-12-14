@@ -26,7 +26,7 @@ def setup_argparse() -> argparse.Namespace:
 
     parser.add_argument(
         "--labels_files",
-        default="labels.csv",
+        default="annotations_OPT.csv",
         help="Creation of a label csv files patient, laterality, label",
         type=str
     )
@@ -42,7 +42,7 @@ def setup_argparse() -> argparse.Namespace:
 
 def main():
     args =  setup_argparse()
-    labels = pd.read_csv(args.labels_files)
+    labels = pd.read_csv(args.labels_files, sep=";")
     manifests = pd.read_csv(args.manifests_files)
    
 
@@ -53,6 +53,7 @@ def main():
     ]
 
     # Informations utiles sur les labels
+    print("labels",labels.columns)
     labels = labels[["patient", "laterality", "label"]]
 
     # Fusion
