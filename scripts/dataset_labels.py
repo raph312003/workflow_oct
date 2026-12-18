@@ -26,7 +26,8 @@ def setup_argparse() -> argparse.Namespace:
 
     parser.add_argument(
         "--labels_files",
-        default="annotations_OPT.csv",
+        # default="annotations_OPT.csv",
+        default="annotations_OPT_francois.csv",
         help="Creation of a label csv files patient, laterality, label",
         type=str
     )
@@ -49,7 +50,7 @@ def main():
     # Informations utiles sur les images
     manifests = manifests.loc[
         manifests["modality"] == "OPT",
-        ["path", "patient", "laterality", "split"]
+        ["path", "patient", "laterality", "split", "frames"]
     ]
 
     # Informations utiles sur les labels

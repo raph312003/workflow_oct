@@ -127,6 +127,7 @@ class OCTDataset(Dataset):
                 image = augmented["image"]
 
             else:
+                
                 image = transforms.ToTensor()(image)
 
             images.append(image)

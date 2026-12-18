@@ -21,22 +21,6 @@ from pytorch_grad_cam import GradCAM
 
 from collections import OrderedDict
 
-def adapt_rnn_state_dict(state_dict):
-    new_state_dict = OrderedDict()
-
-    for key, value in state_dict.items():
-
-        if key.startswith("rnn.lstm."):
-            key = key.replace(
-                "rnn.lstm.",
-                "rnn.lstm.lstm.",
-                1
-            )
-
-        new_state_dict[key] = value
-
-    return new_state_dict
-
 class BinaryClassifierOutputTarget:
     def __init__(self, category):
         self.category = category
@@ -96,7 +80,7 @@ def main():
 
     inv = pd.read_csv(config["dataset"])
 
-    patient_data_opt_test = inv[inv["split"] == "val"]#.reset(drop=True)
+    patient_data_opt_test = inv[inv["split"] == "test"]#.reset(drop=True)
 
     resnet = config["resnet"]
     retfound = config["retfound"]
@@ -208,8 +192,8 @@ def main():
         )
         artifact_dir = artifact.download()
 
-        # checkpoint_path = os.path.join(artifact_dir, "udmil_best.pth")
-        checkpoint_path = os.path.join(artifact_dir, "udmil_best_ite3.pth")
+        checkpoint_path = os.path.join(artifact_dir, "udmil_best.pth")
+        # checkpoint_path = os.path.join(artifact_dir, "udmil_best_ite3.pth")
     else :
         checkpoint_path = config["checkpoint_udmil"]
 

@@ -353,17 +353,19 @@ def show_oct_cam_resnet(
 ):
 
     prediction_bags = prediction.cpu().item() if torch.is_tensor(prediction) else prediction
+    
 
     n = cube.shape[0]
 
     # Sélection uniforme de 5 B-scans
-    idx = sorted(set([
-        0,
-        n // 4,
-        n // 2,
-        3 * n // 4,
-        n - 1
-    ]))
+    idx = select_uniform_slices(n, n_slices=15)
+    # idx = sorted(set([
+    #     0,
+    #     n // 4,
+    #     n // 2,
+    #     3 * n // 4,
+    #     n - 1
+    # ]))
 
     asp = (ps[0] / ps[1]) if ps else "auto"
 
@@ -389,7 +391,7 @@ def show_oct_cam_resnet(
             pred_i = int(prediction_instance.item())
             instance_preds.append(pred_i)
 
-            print("Patient_id", id_p, "prediction_instance", prediction_instance)
+            print("Patient_id", id_p, "prediction_instance", prediction_instance.cpu().item() )
 
             bscan = cube[i:i+1]
 

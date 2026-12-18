@@ -20,3 +20,5 @@ wandb/
 .DS_Store
 AMD_DME_3D_Dataset/
 OLIVES/
+*.numbers
+/OCT5k/

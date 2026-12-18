@@ -4,7 +4,7 @@ import torch.nn.functional as F
 from functools import partial
 import math
 
-__all__ = ['forward_hook', 'Clone', 'Add', 'Cat', 'ReLU', 'Dropout', 'BatchNorm2d', 'Linear', 'MaxPool2d',
+__all__ = ['forward_hook', 'Clone', 'Add', 'Cat', 'ReLU', 'Tanh', 'Dropout', 'BatchNorm2d', 'Linear', 'MaxPool2d',
            'AdaptiveAvgPool2d', 'AvgPool2d', 'Conv2d', 'Sequential', 'safe_divide', 'RelPropLSTM']
 
 def safe_divide(a, b):
@@ -205,6 +205,9 @@ class Identity(nn.Identity, RelProp):
     pass
 
 class ReLU(nn.ReLU, RelProp):
+    pass
+
+class Tanh(nn.Tanh, RelProp):
     pass
 
 class LeakyReLU(nn.LeakyReLU, RelProp):
